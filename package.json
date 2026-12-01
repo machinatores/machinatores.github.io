@@ -1,0 +1,17 @@
+{
+  "name": "clinicflow",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "provision": "node provision.js"
+  },
+  "dependencies": {
+    "nodemailer": "10.6.2"
+  }
+}
