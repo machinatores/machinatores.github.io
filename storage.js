@@ -69,6 +69,14 @@ export function openStore(path = process.env.DATABASE_PATH || 'data/clinicflow.s
       account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
       digest TEXT NOT NULL UNIQUE, expires_at INTEGER NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS reset_codes (
+      account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
+      digest TEXT NOT NULL, expires_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS staff_invites (
+      email TEXT PRIMARY KEY, clinic_id INTEGER NOT NULL REFERENCES clinics(id),
+      digest TEXT NOT NULL, expires_at INTEGER NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS clinic_links (
       patient_id INTEGER NOT NULL REFERENCES accounts(id), clinic_id INTEGER NOT NULL REFERENCES clinics(id),
       PRIMARY KEY(patient_id, clinic_id)
@@ -124,7 +132,7 @@ export function publicAccount(account) {
 
 export const accountColumns = 'a.id, a.email, a.name, a.role, a.clinic_id AS clinicId, a.password_hash AS passwordHash';
 
-export async function createAccount(db, { email, name, password, role = 'patient', clinic }) {
+export async function createAccount(db, { email, name, password, role = 'patient', clinic, staffCode }) {
   email = emailOf(email);
   name = nameOf(name);
   if (!email || !name || name.length > 100 || !validPassword(password)) throw new Problem(400, 'invalid_account');
@@ -132,7 +140,12 @@ export async function createAccount(db, { email, name, password, role = 'patient
   return transaction(db, () => {
     if (db.prepare('SELECT 1 FROM accounts WHERE email = ?').get(email)) throw new Problem(409, 'email_taken');
     let clinicId = null;
-    if (role !== 'patient') {
+    if (role === 'staff' && staffCode !== undefined) {
+      clinicId = db.prepare('SELECT clinic_id FROM staff_invites WHERE email = ? AND digest = ? AND expires_at > ?')
+        .get(email, digest(staffCode), Date.now())?.clinic_id;
+      if (!clinicId) throw new Problem(403, 'invalid_invitation');
+      db.prepare('DELETE FROM staff_invites WHERE email = ?').run(email);
+    } else if (role !== 'patient') {
       if (!['staff', 'admin'].includes(role) || !clinic?.trim() || clinic.trim().length > 100) {
         throw new Problem(400, 'invalid_clinic');
       }

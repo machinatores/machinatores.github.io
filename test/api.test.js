@@ -12,6 +12,7 @@ const secondPassword = 'ClinicFlow-next-password';
 const date = '2030-05-02';
 const currentDay = '2030-05-01';
 const events = [];
+const appointmentEmails = [];
 let directory, path, db, server, base;
 
 async function start() {
@@ -19,7 +20,8 @@ async function start() {
   server = makeServer({
     db,
     now: () => new Date('2030-05-01T14:15:00Z'),
-    resetMail: async (to, token) => { events.push({ to, token }); }
+    resetMail: async (to, token) => { events.push({ to, token }); },
+    appointmentMail: async (to, detail) => { appointmentEmails.push({ to, ...detail }); }
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = 'http://127.0.0.1:' + server.address().port;
@@ -178,7 +180,16 @@ test('PWA shell, manifest and all icon URLs are served without a session', async
   assert.equal(manifest.start_url, '/');
   const shell = await fetch(base + '/');
   assert.equal(shell.status, 200);
-  assert.match(await shell.text(), /manifest.webmanifest/);
+  const html = await shell.text();
+  for (const [url, type] of [
+    ['/public/app.js', /javascript/], ['/public/pwa.js', /javascript/],
+    ['/public/manifest.webmanifest', /manifest/], ['/public/icons/icon-192.png', /image\/png/]
+  ]) {
+    assert.ok(html.includes(url));
+    const asset = await fetch(base + url);
+    assert.equal(asset.status, 200);
+    assert.match(asset.headers.get('Content-Type'), type);
+  }
   for (const icon of manifest.icons) {
     const response = await fetch(base + icon.src);
     assert.equal(response.status, 200);
@@ -188,6 +199,7 @@ test('PWA shell, manifest and all icon URLs are served without a session', async
     assert.match((await fetch(base + '/' + name)).headers.get('Content-Type'), /javascript/);
   }
   assert.equal((await fetch(base + '/storage.js')).status, 404);
+  assert.equal((await fetch(base + '/public/storage.js')).status, 404);
 });
 
 test('links, messages, reminders and attendance stay within the clinic', async () => {
@@ -216,8 +228,69 @@ test('links, messages, reminders and attendance stay within the clinic', async (
   assert.equal((await edit(linked, { action: 'attendance', value: 'attended' })).status, 403);
   assert.equal((await edit(staff, { action: 'attendance', value: 'attended' })).status, 200);
   assert.equal((await edit(staff, { action: 'remind' })).status, 200);
+  assert.equal((await edit(staff, { action: 'reschedule', date, time: '16:00' })).status, 200);
+  assert.equal((await edit(linked, { action: 'cancel' })).status, 200);
+  const delivered = appointmentEmails.filter(({ to }) => to === patientAddress);
+  assert.deepEqual(delivered.map(({ kind, time }) => [kind, time]), [
+    ['booked', '15:00'], ['reminder', '15:00'], ['rescheduled', '16:00'], ['canceled', '16:00']
+  ]);
+  assert.ok(delivered.every(mail => !Object.hasOwn(mail, 'reason')));
   assert.ok((await req('appointments', { cookie: staff })).body.appointments.some(a => a.id === booking.body.id && a.attendance === 'attended'));
   assert.ok((await req('notifications', { cookie: linked })).body.notifications.some(n => n.kind === 'reminder'));
   assert.equal((await post('links/unlink', linked, { id: links[0].id })).status, 200);
   assert.deepEqual((await req('links', { cookie: linked })).body.links, []);
+});
+
+test('administrator invitations gate staff signup and clinic editing', async () => {
+  const address = 'incoming@maple.test';
+  const admin = session(await login('admin@maple.test', 'admin'));
+  const other = session(await login('admin@birch.test', 'admin'));
+  const staff = session(await login('staff@maple.test', 'staff'));
+  const invite = (cookie) => req('links/staff-invite', { method: 'POST', cookie, data: { email: address } });
+  assert.equal((await invite(staff)).status, 403);
+  const created = await invite(admin);
+  assert.equal(created.status, 200);
+  assert.equal((await invite(other)).status, 409);
+  assert.equal((await signup('different@maple.test', { role: 'staff', code: created.body.code })).status, 403);
+  const newStaff = await signup(address, { role: 'staff', code: created.body.code });
+  assert.equal(newStaff.status, 200);
+  assert.equal(newStaff.body.user.clinicId, (await req('session', { cookie: admin })).body.user.clinicId);
+  assert.equal(db.prepare('SELECT 1 FROM staff_invites WHERE email = ?').get(address), undefined);
+  const rename = (cookie, name) => req('clinic', { method: 'PATCH', cookie, data: { name } });
+  assert.equal((await rename(staff, 'Unauthorized')).status, 403);
+  assert.equal((await rename(admin, 'Birch Clinic')).status, 409);
+  assert.equal((await rename(admin, 'Maple Family Clinic')).status, 200);
+  assert.ok((await req('clinics')).body.clinics.some(({ name }) => name === 'Maple Family Clinic'));
+  assert.ok((await req('links', { cookie: admin })).body.staff.some(({ email }) => email === address));
+  assert.ok(!(await req('links', { cookie: other })).body.staff.some(({ email }) => email === address));
+  const message = (cookie) => req('messages', { method: 'POST', cookie,
+    data: { group: 'individual', staffEmail: address, message: 'Individual clinic update' } });
+  assert.equal((await message(other)).body.count, 0);
+  assert.equal((await message(admin)).body.count, 1);
+  const staffNews = await req('notifications', { cookie: session(newStaff) });
+  assert.equal(staffNews.body.notifications.filter(({ text }) => text === 'Individual clinic update').length, 1);
+
+});
+
+test('email recovery codes are limited, account bound, and single use', async () => {
+  const email = 'recover-by-code@example.test';
+  const oldCookie = session(await signup(email));
+  const request = () => req('reset/request', { method: 'POST', data: { email, mode: 'code' } });
+  const confirm = (code, address = email) => req('reset/confirm', { method: 'POST',
+    data: { email: address, code, password: secondPassword } });
+  assert.equal((await request()).status, 202);
+  const initialCode = events.at(-1).token;
+  assert.match(initialCode, /^\d{6}$/);
+  assert.equal((await confirm(initialCode, 'different@example.test')).status, 400);
+  const wrong = initialCode === '000000' ? '000001' : '000000';
+  for (let i = 0; i < 5; i++) assert.equal((await confirm(wrong)).status, 400);
+  await stop();
+  await start();
+  assert.equal((await confirm(initialCode)).status, 400);
+  assert.equal((await request()).status, 202);
+  const code = events.at(-1).token;
+  const results = await Promise.all([confirm(code), confirm(code)]);
+  assert.deepEqual(results.map(({ status }) => status).sort(), [200, 400]);
+  assert.equal((await req('session', { cookie: oldCookie })).body.user, null);
+  assert.equal((await login(email, 'patient', secondPassword)).status, 200);
 });

@@ -4,8 +4,8 @@
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<meta name="theme-color" content="#087f83">
-	<link rel="manifest" href="/manifest.webmanifest">
-	<link rel="icon" href="/icons/icon-192.png" type="image/png">
+	<link rel="manifest" href="/public/manifest.webmanifest">
+	<link rel="icon" href="/public/icons/icon-192.png" type="image/png">
 	<title>ClinicFlow — Care, connected</title>
 	<style>
 		:root{--ink:#172b3a;--muted:#596b75;--teal:#087f83;--teal-dark:#066568;--mint:#e8f6f3;--line:#e1e9e9;--paper:#fff;--bg:#f4f8f7;--coral:#f2a187;--shadow:0 18px 55px rgba(27,65,68,.10)}
@@ -151,6 +151,8 @@
 <style>
 [hidden]{display:none!important}
 html{scroll-padding-top:125px}
+#notificationsTab{position:relative}
+#notificationAlert{position:absolute;top:3px;right:3px;display:grid;place-items:center;width:16px;height:16px;border:2px solid white;border-radius:50%;background:#e45b50;font-size:11px;line-height:1}
 #connectionNotice{margin:0 0 20px;padding:12px 16px;border-radius:10px;background:#fff0d6}
 .skip-link{z-index:45}
 .topbar .search{margin-inline:auto}
@@ -186,7 +188,7 @@ button.brand .brand-mark{color:#fff!important}
 		<div class="top-actions"><button class="logout" type="button" id="installApp" hidden>Install app</button><button class="logout" type="button" id="updateApp" hidden>Update app</button><button class="logout" type="button" id="language" aria-label="Passer au français">FR</button><button class="top-signin" id="headerSignIn"><span class="avatar"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.5-4 3-6 7-6s6.5 2 7 6"/></svg></span><span id="headerActionText">Sign in</span></button><button class="logout" id="headerSignOut" type="button" hidden>Sign out</button></div>
 	</header>
 	<div class="layout">
-		<nav class="rail" aria-label="Main navigation"><button class="rail-btn active" title="Home" data-view="home" aria-current="page"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-7h-4v7H4a1 1 0 0 1-1-1z"/></svg><span>Home</span></button><button class="rail-btn" id="appointmentsTab" title="Appointments" data-view="appointments" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg><span>Appointments</span></button><button type="button" class="rail-btn" data-view="search" title="Find a clinic" ><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span>Find a clinic</span></button><button type="button" class="rail-btn" data-view="reminders" title="Reminders" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg><span>Reminders</span></button><button type="button" class="rail-btn" data-view="links" title="Linked profiles" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M9 15l6-6m-7 8-2 2a3 3 0 0 1-4-4l4-4m10-4 2-2a3 3 0 0 1 4 4l-4 4"/></svg><span>Linked profiles</span></button><div class="rail-spacer"></div><button class="rail-btn" id="notificationsTab" title="Notifications" data-view="notifications" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span>Notifications</span></button><button class="rail-btn" title="Help" data-view="help"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 1 1 4.7 1.2c-.8 1.1-2.3 1.2-2.3 3M12 17h.01"/></svg><span>Help</span></button></nav>
+		<nav class="rail" aria-label="Main navigation"><button class="rail-btn active" title="Home" data-view="home" aria-current="page"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-7h-4v7H4a1 1 0 0 1-1-1z"/></svg><span>Home</span></button><button class="rail-btn" id="appointmentsTab" title="Appointments" data-view="appointments" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg><span>Appointments</span></button><button type="button" class="rail-btn" data-view="search" title="Find a clinic" ><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span>Find a clinic</span></button><button type="button" class="rail-btn" data-view="reminders" title="Reminders" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg><span>Reminders</span></button><button type="button" class="rail-btn" data-view="links" title="Linked profiles" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M9 15l6-6m-7 8-2 2a3 3 0 0 1-4-4l4-4m10-4 2-2a3 3 0 0 1 4 4l-4 4"/></svg><span>Linked profiles</span></button><div class="rail-spacer"></div><button class="rail-btn" id="notificationsTab" title="Notifications" data-view="notifications" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span>Notifications</span><strong id="notificationAlert" aria-label="New notifications" hidden>!</strong></button><button class="rail-btn" title="Help" data-view="help"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 1 1 4.7 1.2c-.8 1.1-2.3 1.2-2.3 3M12 17h.01"/></svg><span>Help</span></button></nav>
 		<main class="main" id="mainContent" tabindex="-1">
 			<div id="connectionNotice" hidden><span role="status"></span> <button id="retryConnection" class="text-btn" type="button">Try again</button></div>
 			<noscript><p>Enable JavaScript to sign in and manage appointments.</p></noscript>
@@ -202,7 +204,23 @@ button.brand .brand-mark{color:#fff!important}
 							<div class="form-row"><label class="check"><input type="checkbox" id="rememberMe"> Remember me</label><button type="button" class="text-btn" id="forgotBtn">Forgot password?</button></div>
 							<button class="primary" type="submit">Sign in</button><p class="message" id="loginMessage" aria-live="polite"></p>
 						</form>
-						<div class="divider">NEED HELP?</div><div class="help-links"><button class="text-btn" id="helpBtn">Visit help center</button><span>•</span><button class="text-btn" id="contactBtn">Contact your clinic</button></div>
+						<section id="passwordResetPanel" hidden aria-labelledby="resetHeading">
+							<div class="card-head"><h2 id="resetHeading">Forgot password?</h2><p>Enter your email address to request a reset code.</p></div>
+							<form id="resetRequestForm">
+								<div class="field"><label for="resetRequestEmail">Email address</label><input id="resetRequestEmail" name="email" type="email" autocomplete="email" placeholder="you@example.com" required></div>
+								<button class="primary" type="submit">Send reset code</button>
+							</form>
+							<p class="message" id="resetRequestMessage" aria-live="polite"></p>
+							<form id="resetPasswordForm" hidden>
+								<div class="card-head"><h2>Reset password</h2></div>
+								<div class="field"><label for="resetEmail">Email address</label><input id="resetEmail" name="email" type="email" autocomplete="email" required></div>
+								<div class="field"><label for="resetCode">6-digit code</label><input id="resetCode" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></div>
+								<div class="field"><label for="resetNewPassword">New password</label><input id="resetNewPassword" name="password" type="password" autocomplete="new-password" minlength="8" required></div>
+								<div class="field"><label for="resetConfirmPassword">Confirm new password</label><input id="resetConfirmPassword" name="confirmation" type="password" autocomplete="new-password" minlength="8" required></div>
+								<button class="primary" type="submit">Reset password</button><p class="message" id="resetPasswordMessage" aria-live="polite"></p>
+							</form>
+						<p id="resetUnavailable" hidden>Online password reset is unavailable. Contact your clinic for help.</p><button type="button" class="text-btn" data-action="home">Back to sign in</button></section>
+<div class="divider">NEED HELP?</div><div class="help-links"><button class="text-btn" id="helpBtn">Visit help center</button><span>•</span><button class="text-btn" id="contactBtn">Contact your clinic</button></div>
 					</section>
 					<section class="card signup-card">
 						<div class="card-head"><h2>Create an account</h2><p>Set up your secure ClinicFlow access.</p></div>
@@ -211,6 +229,7 @@ button.brand .brand-mark{color:#fff!important}
 							<div class="field"><label for="signupName">Full name</label><input id="signupName" type="text" autocomplete="name" maxlength="100" placeholder="Your full name" required></div>
 							<div class="field"><label for="signupEmail">Email address</label><input id="signupEmail" type="email" autocomplete="email" placeholder="you@example.com" required></div>
 							<div class="field"><label for="signupPassword">Create password</label><div class="password-wrap"><input id="signupPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" placeholder="At least 8 characters" required><button type="button" class="show-pass" data-toggle="signupPassword" aria-label="Show password"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>
+							<div class="field" id="staffCodeField" hidden><label for="staffCode">Clinic invitation code</label><input id="staffCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></div>
 							<button class="primary" type="submit">Create patient account</button><p class="message" id="signupMessage" aria-live="polite"></p>
 						</form>
 						<div class="benefits"><div class="benefit"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 4 4L19 6"/></svg>Easy access</div><div class="benefit"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 4 4L19 6"/></svg>Care updates</div><div class="benefit"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 4 4L19 6"/></svg>One secure portal</div></div>
@@ -222,7 +241,7 @@ button.brand .brand-mark{color:#fff!important}
 		</main>
 	</div>
 	<div class="toast" id="toast" role="status"></div>
-	<script defer src="/pwa.js"></script>
-	<script defer src="/app.js"></script>
+	<script defer src="/public/pwa.js"></script>
+	<script defer src="/public/app.js"></script>
 </body>
 </html>

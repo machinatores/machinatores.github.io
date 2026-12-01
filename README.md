@@ -28,7 +28,17 @@ unset ACCOUNT_PASSWORD
 
 Use the same command with `staff` to create a staff account for an existing clinic. Administrators and staff can view and change only their own clinic's appointments. Patients can book at any listed clinic and can view or change only their own appointments.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:857c3659899b54a7aa6031a672fdff9181d05937cce440551d68ff51932b50cb -->
+
+Administrators can rename their clinic and generate a one-time staff code under Linked profiles. Give the code to the intended staff member, who enters it with the invited email address on the Clinic staff signup form. The code expires after 24 hours. Administrators still use operator provisioning.
+
 Clinic staff can generate a one-time patient invitation from Linked profiles, send reminders or messages within their clinic, and record attendance from the appointment schedule. Administrators can see clinic totals. To include a clinic in area and distance searches, supply `CLINIC_AREA` and optionally `CLINIC_LATITUDE` and `CLINIC_LONGITUDE` when provisioning its administrator.
+
+Configure `SMTP_URL`, `MAIL_FROM`, and `PUBLIC_ORIGIN` to enable emailed password reset codes and appointment confirmations, changes, cancellations, and reminders. Appointment emails omit the reason for the visit.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 

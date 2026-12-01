@@ -77,7 +77,7 @@ function createLimiter() {
 
 export function makeServer({
   db = openStore(), timeZone = 'America/Toronto', now, publicOrigin,
-  resetMail, logger = console
+  resetMail, appointmentMail, logger = console
 } = {}) {
   const clock = clinicClock(timeZone, now);
   const limit = createLimiter();
@@ -93,6 +93,13 @@ export function makeServer({
   const insertEvent = db.prepare('INSERT INTO appointment_events(appointment_id, kind, date, time, created_at) VALUES (?, ?, ?, ?, ?)');
   const findSlot = db.prepare("SELECT id FROM appointments WHERE clinic_id = ? AND date = ? AND time = ? AND status = 'booked'");
   const cleanup = db.prepare('DELETE FROM sessions WHERE expires_at <= ?');
+
+  function sendAppointmentEmail(patientId, kind, date, time) {
+    if (!appointmentMail) return;
+    const { email } = db.prepare('SELECT email FROM accounts WHERE id = ?').get(patientId);
+    Promise.resolve().then(() => appointmentMail(email, { kind, date, time, timeZone }))
+      .catch(() => logger.error('Appointment email delivery failed.'));
+  }
 
   function createSession(req, res, account, remember) {
     const value = token();
@@ -146,8 +153,12 @@ export function makeServer({
     if (route === 'POST /api/signup') {
       limit('signup:' + source, 60, 15 * 60_000);
       const body = await jsonBody(req);
-      if (body.role !== undefined && body.role !== 'patient') throw new Problem(403, 'patient_signup_only');
-      const account = await createAccount(db, { email: body.email, name: body.name, password: body.password });
+      const role = body.role ?? 'patient';
+      if (!['patient', 'staff'].includes(role)) throw new Problem(403, 'patient_signup_only');
+      if (role === 'staff' && (typeof body.code !== 'string' || !/^\d{6}$/.test(body.code))) throw new Problem(403, 'invalid_invitation');
+      if (role === 'staff') limit('staff:signup:' + emailOf(body.email), 8, 15 * 60_000);
+      const account = await createAccount(db, { email: body.email, name: body.name, password: body.password,
+        role, staffCode: role === 'staff' ? body.code : undefined });
       return createSession(req, res, account, false);
     }
     if (route === 'POST /api/login') {
@@ -177,17 +188,49 @@ export function makeServer({
       limit('reset:account:' + email, 3, 15 * 60_000);
       const account = accountByEmail.get(email);
       if (account) {
-        const value = token();
-        db.prepare(`INSERT INTO reset_tokens(account_id, digest, expires_at) VALUES (?, ?, ?)
+        const byCode = body.mode === 'code';
+        const value = byCode ? String(randomInt(1_000_000)).padStart(6, '0') : token();
+        transaction(db, () => {
+          db.prepare('DELETE FROM reset_codes WHERE account_id = ?').run(account.id);
+          db.prepare('DELETE FROM reset_tokens WHERE account_id = ?').run(account.id);
+          if (byCode) db.prepare('INSERT INTO reset_codes(account_id, digest, expires_at) VALUES (?, ?, ?)')
+            .run(account.id, digest(email + ':' + value), Date.now() + 20 * 60_000);
+          else db.prepare(`INSERT INTO reset_tokens(account_id, digest, expires_at) VALUES (?, ?, ?)
           ON CONFLICT(account_id) DO UPDATE SET digest = excluded.digest, expires_at = excluded.expires_at`)
           .run(account.id, digest(value), Date.now() + 20 * 60_000);
-        Promise.resolve().then(() => resetMail(email, value)).catch(() => logger.error('Password reset email delivery failed.'));
+        });
+        Promise.resolve().then(() => resetMail(email, value, byCode)).catch(() => logger.error('Password reset email delivery failed.'));
       }
       return reply(res, 202, { ok: true });
     }
     if (route === 'POST /api/reset/confirm') {
       limit('reset:confirm:' + source, 40, 15 * 60_000);
       const body = await jsonBody(req);
+      if (body.code !== undefined) {
+        const email = emailOf(body.email);
+        if (!email || typeof body.code !== 'string' || !/^\d{6}$/.test(body.code) || !validPassword(body.password)) {
+          throw new Problem(400, 'invalid_reset');
+        }
+        const key = digest(email + ':' + body.code);
+        const account = accountByEmail.get(email);
+        if (!account) throw new Problem(400, 'invalid_reset');
+        const lookupCode = db.prepare('SELECT digest FROM reset_codes WHERE account_id = ? AND expires_at > ? AND attempts < 5');
+        const candidate = lookupCode.get(account.id, Date.now());
+        if (candidate?.digest !== key) {
+          if (candidate) db.prepare('UPDATE reset_codes SET attempts = attempts + 1 WHERE account_id = ?').run(account.id);
+          throw new Problem(400, 'invalid_reset');
+        }
+        const hashed = await hashPassword(body.password);
+        transaction(db, () => {
+          if (accountByEmail.get(email)?.id !== account.id || lookupCode.get(account.id, Date.now())?.digest !== key) {
+            throw new Problem(400, 'invalid_reset');
+          }
+          db.prepare('UPDATE accounts SET password_hash = ? WHERE id = ?').run(hashed, account.id);
+          db.prepare('DELETE FROM sessions WHERE account_id = ?').run(account.id);
+          db.prepare('DELETE FROM reset_codes WHERE account_id = ?').run(account.id);
+        });
+        return reply(res, 200, { ok: true });
+      }
       if (typeof body.token !== 'string' || !tokenPattern.test(body.token) || !validPassword(body.password)) {
         throw new Problem(400, 'invalid_reset');
       }
@@ -229,6 +272,7 @@ export function makeServer({
           .run(email, name, hashed, user.id);
         if (email !== user.email || hashed !== user.passwordHash) {
           db.prepare('DELETE FROM reset_tokens WHERE account_id = ?').run(user.id);
+          db.prepare('DELETE FROM reset_codes WHERE account_id = ?').run(user.id);
           db.prepare('DELETE FROM sessions WHERE account_id = ? AND digest <> ?').run(user.id, sessionDigest);
         }
       });
@@ -239,7 +283,38 @@ export function makeServer({
         ? db.prepare('SELECT c.id, c.name FROM clinic_links l JOIN clinics c ON c.id = l.clinic_id WHERE l.patient_id = ? ORDER BY c.name').all(user.id)
         : db.prepare('SELECT a.id, a.name, a.email FROM clinic_links l JOIN accounts a ON a.id = l.patient_id WHERE l.clinic_id = ? ORDER BY a.name').all(user.clinicId);
       const clinic = user.clinicId ? db.prepare('SELECT name FROM clinics WHERE id = ?').get(user.clinicId) : null;
-      return reply(res, 200, { links, clinic });
+      const staff = user.role !== 'patient' ? db.prepare("SELECT name, email FROM accounts WHERE clinic_id = ? AND role = 'staff' ORDER BY name").all(user.clinicId) : [];
+      return reply(res, 200, { links, clinic, staff });
+    }
+    if (route === 'POST /api/links/staff-invite') {
+      if (user.role !== 'admin') throw new Problem(403, 'forbidden');
+      limit('staff:invite:' + user.id, 25, 15 * 60_000);
+      const { email: rawEmail } = await jsonBody(req);
+      if (!accountBySession.get(sessionDigest, Date.now())) throw new Problem(401, 'sign_in_required');
+      const email = emailOf(rawEmail);
+      if (!email) throw new Problem(400, 'invalid_account');
+      if (accountByEmail.get(email)) throw new Problem(409, 'email_taken');
+      const code = String(randomInt(1_000_000)).padStart(6, '0');
+      const { changes } = db.prepare(`INSERT INTO staff_invites VALUES (?, ?, ?, ?)
+        ON CONFLICT(email) DO UPDATE SET clinic_id = excluded.clinic_id, digest = excluded.digest, expires_at = excluded.expires_at
+        WHERE staff_invites.clinic_id = excluded.clinic_id OR staff_invites.expires_at <= ?`)
+        .run(email, user.clinicId, digest(code), Date.now() + day, Date.now());
+      if (!changes) throw new Problem(409, 'invitation_pending');
+      return reply(res, 200, { code });
+    }
+    if (route === 'PATCH /api/clinic') {
+      if (user.role !== 'admin') throw new Problem(403, 'forbidden');
+      const { name: rawName } = await jsonBody(req);
+      if (!accountBySession.get(sessionDigest, Date.now())) throw new Problem(401, 'sign_in_required');
+      const name = nameOf(rawName);
+      if (!name || name.length > 80) throw new Problem(400, 'invalid_clinic');
+      transaction(db, () => {
+        if (db.prepare('SELECT 1 FROM clinics WHERE name = ? AND id <> ?').get(name, user.clinicId)) {
+          throw new Problem(409, 'clinic_name_taken');
+        }
+        db.prepare('UPDATE clinics SET name = ? WHERE id = ?').run(name, user.clinicId);
+      });
+      return reply(res, 200, { name });
     }
     if (route === 'POST /api/links/invite') {
       if (user.role === 'patient') throw new Problem(403, 'forbidden');
@@ -288,17 +363,21 @@ export function makeServer({
     if (route === 'POST /api/messages') {
       if (user.role === 'patient') throw new Problem(403, 'forbidden');
       limit('messages:' + user.id, 25, 15 * 60_000);
-      const { group, message } = await jsonBody(req);
+      const { group, message, staffEmail } = await jsonBody(req);
       if (!accountBySession.get(sessionDigest, Date.now())) throw new Problem(401, 'sign_in_required');
-      if (!['patient', 'staff', 'all'].includes(group) || typeof message !== 'string' || !message.trim() || message.length > 2000) {
+      if (!['patient', 'staff', 'all', 'individual'].includes(group) || typeof message !== 'string' || !message.trim() || message.length > 2000) {
         throw new Problem(400, 'invalid_message');
       }
       const add = db.prepare('INSERT INTO portal_messages(recipient_id, clinic_id, kind, text, created_at) VALUES (?, ?, ?, ?, ?)');
       const count = transaction(db, () => {
-        const patients = group !== 'staff' ? db.prepare(`
+        const patients = ['patient', 'all'].includes(group) ? db.prepare(`
           SELECT patient_id AS id FROM clinic_links WHERE clinic_id = ?
           UNION SELECT patient_id AS id FROM appointments WHERE clinic_id = ?`).all(user.clinicId, user.clinicId) : [];
-        const staff = group !== 'patient' ? db.prepare("SELECT id FROM accounts WHERE clinic_id = ? AND id <> ?").all(user.clinicId, user.id) : [];
+        const staff = group === 'individual'
+          ? db.prepare("SELECT id FROM accounts WHERE clinic_id = ? AND id <> ? AND role = 'staff' AND email = ?")
+              .all(user.clinicId, user.id, emailOf(staffEmail))
+          : ['staff', 'all'].includes(group)
+            ? db.prepare("SELECT id FROM accounts WHERE clinic_id = ? AND id <> ?").all(user.clinicId, user.id) : [];
         for (const { id } of [...patients, ...staff]) add.run(id, user.clinicId, 'message', message.trim(), Date.now());
         return patients.length + staff.length;
       });
@@ -331,11 +410,11 @@ export function makeServer({
     }
     if (route === 'GET /api/notifications') {
       const byPatient = user.role === 'patient';
-      const notifications = db.prepare(`SELECT e.id, e.kind, e.date, e.time, e.created_at AS createdAt, c.name AS clinicName
+      const notifications = db.prepare(`SELECT 'event-' || e.id AS id, e.kind, e.date, e.time, e.created_at AS createdAt, c.name AS clinicName
         FROM appointment_events e JOIN appointments p ON p.id = e.appointment_id JOIN clinics c ON c.id = p.clinic_id
         WHERE ${byPatient ? 'p.patient_id' : 'p.clinic_id'} = ? ORDER BY e.id DESC LIMIT 50`)
         .all(byPatient ? user.id : user.clinicId);
-      const messages = db.prepare(`SELECT m.kind, m.text, m.created_at AS createdAt, c.name AS clinicName
+      const messages = db.prepare(`SELECT 'message-' || m.id AS id, m.kind, m.text, m.created_at AS createdAt, c.name AS clinicName
         FROM portal_messages m JOIN clinics c ON c.id = m.clinic_id WHERE m.recipient_id = ? ORDER BY m.id DESC LIMIT 50`).all(user.id);
       return reply(res, 200, { notifications: [...notifications, ...messages].sort((a, b) => b.createdAt - a.createdAt).slice(0, 50) });
     }
@@ -353,12 +432,13 @@ export function makeServer({
           .run(id, clinicId, user.id, date, time, reason);
         insertEvent.run(id, 'booked', date, time, Date.now());
       });
+      sendAppointmentEmail(user.id, 'booked', date, time);
       return reply(res, 201, { id });
     }
     const appointmentId = /^\/api\/appointments\/([a-f0-9-]{36})$/.exec(pathname)?.[1];
     if (method === 'PATCH' && appointmentId) {
       const { action, date, time, value } = await jsonBody(req);
-      transaction(db, () => {
+      const emailEvent = transaction(db, () => {
         if (!accountBySession.get(sessionDigest, Date.now())) throw new Problem(401, 'sign_in_required');
         const appointment = appointmentById.get(appointmentId);
         if (!appointment || !canRead(appointment, user)) throw new Problem(404, 'appointment_missing');
@@ -374,6 +454,7 @@ export function makeServer({
             limit('remind:' + user.id + ':' + appointmentId, 2, day);
             db.prepare('INSERT INTO portal_messages(recipient_id, clinic_id, kind, text, created_at) VALUES (?, ?, ?, ?, ?)')
               .run(appointment.patientId, user.clinicId, 'reminder', appointment.date + ' · ' + appointment.time, Date.now());
+            return [appointment.patientId, 'reminder', appointment.date, appointment.time];
           }
           return;
         }
@@ -383,15 +464,18 @@ export function makeServer({
         if (action === 'cancel') {
           db.prepare("UPDATE appointments SET status = 'canceled' WHERE id = ?").run(appointmentId);
           insertEvent.run(appointmentId, 'canceled', appointment.date, appointment.time, Date.now());
+          return [appointment.patientId, 'canceled', appointment.date, appointment.time];
         } else if (action === 'reschedule') {
           checkSlot(date, time, appointment.clinicId, appointmentId);
           if (date === appointment.date && time === appointment.time) return;
           db.prepare('UPDATE appointments SET date = ?, time = ? WHERE id = ?').run(date, time, appointmentId);
           insertEvent.run(appointmentId, 'rescheduled', date, time, Date.now());
+          return [appointment.patientId, 'rescheduled', date, time];
         } else {
           throw new Problem(400, 'invalid_action');
         }
       });
+      if (emailEvent) sendAppointmentEmail(...emailEvent);
       return reply(res, 200, { ok: true });
     }
     throw new Problem(404, 'not_found');
@@ -404,7 +488,8 @@ export function makeServer({
     try {
       const url = new URL(req.url, 'http://localhost');
       if (url.pathname.startsWith('/api/')) return await api(req, res, url);
-      const asset = assets.get(url.pathname);
+      const asset = assets.get(url.pathname) ?? (url.pathname.startsWith('/public/') && url.pathname !== '/public/index.html'
+        ? assets.get(url.pathname.slice('/public'.length)) : undefined);
       if (!asset || !['GET', 'HEAD'].includes(req.method)) throw new Problem(404, 'not_found');
       const content = readFileSync(new URL(asset[0], import.meta.url));
       res.writeHead(200, { 'Content-Type': asset[1], 'Content-Length': content.length, 'Cache-Control': 'no-cache' });
@@ -430,13 +515,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw new Error('Password reset email requires PUBLIC_ORIGIN and MAIL_FROM.');
   }
   const transport = process.env.SMTP_URL && nodemailer.createTransport(process.env.SMTP_URL);
-  const resetMail = transport ? (email, value) => transport.sendMail({
+  const resetMail = transport ? (email, value, byCode) => transport.sendMail({
     from: process.env.MAIL_FROM, to: email, subject: 'ClinicFlow password reset',
-    text: 'Use this link within 20 minutes to reset your ClinicFlow password:\n\n'
+    text: byCode ? 'Your ClinicFlow reset code is ' + value + '. It expires in 20 minutes.' : 'Use this link within 20 minutes to reset your ClinicFlow password:\n\n'
       + configuredOrigin.origin + '/#reset=' + value
+  }) : undefined;
+  const appointmentMail = transport ? (email, { kind, date, time, timeZone }) => transport.sendMail({
+    from: process.env.MAIL_FROM, to: email, subject: 'ClinicFlow appointment update',
+    text: 'ClinicFlow appointment ' + kind + ': ' + date + ' at ' + time + ' (' + timeZone + ').\n'
+      + 'Sign in at ' + configuredOrigin.origin + ' for details.'
   }) : undefined;
   const host = process.env.HOST || '127.0.0.1';
   const port = Number(process.env.PORT || 3000);
-  makeServer({ timeZone: process.env.CLINIC_TIME_ZONE, publicOrigin: configuredOrigin?.origin, resetMail })
+  makeServer({ timeZone: process.env.CLINIC_TIME_ZONE, publicOrigin: configuredOrigin?.origin, resetMail, appointmentMail })
     .listen(port, host, () => console.log('ClinicFlow listening on http://' + host + ':' + port));
 }

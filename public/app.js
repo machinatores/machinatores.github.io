@@ -121,7 +121,7 @@
     "invalid_account": "Vérifiez votre nom, votre courriel et votre mot de passe (8 à 128 caractères).",
     "email_taken": "Cette adresse courriel est déjà utilisée.",
     "invalid_current_password": "Le mot de passe actuel est incorrect.",
-    "invalid_reset": "Ce lien de réinitialisation est invalide ou expiré.",
+    "invalid_reset": "La demande de réinitialisation a expiré ou les renseignements sont incorrects.",
     "past_slot": "Cette heure est passée. Choisissez une autre heure.",
     "slot_taken": "Cette heure vient d’être réservée. Choisissez une autre heure.",
     "appointment_closed": "Ce rendez-vous ne peut plus être modifié.",
@@ -206,17 +206,21 @@
     invalid_account: 'Check your name, email, and password (8 to 128 characters).',
     email_taken: 'This email address already has an account.',
     invalid_current_password: 'Current password is incorrect.',
-    invalid_reset: 'This reset link is invalid or expired.',
+    invalid_reset: 'This password reset has expired or the information is incorrect.',
     past_slot: 'That time has passed. Choose another time.',
     slot_taken: 'That time was just booked. Choose another time.',
     appointment_closed: 'This appointment can no longer be changed.',
     retry_later: 'Too many attempts. Please try again later.',
     sign_in_required: 'Your session has expired. Please sign in again.',
+    invitation_pending: 'Another clinic already invited this email address.',
+    clinic_name_taken: 'That clinic name is already taken.',
+    invalid_clinic: 'Enter a valid clinic name.',
     invalid_invitation: 'That invitation is invalid, expired, or belongs to another account.',
     patient_missing: 'No patient account was found for that email.',
     invalid_message: 'Enter a message of at most 2000 characters.',
     forbidden: 'You do not have access to this action.',
     passwords_differ: 'The new passwords do not match.',
+    backend_missing: 'This site is missing the ClinicFlow server. Sign-in and bookings are unavailable.',
     reset_unavailable: 'Online password reset is unavailable. Contact your clinic for help.',
     network: 'ClinicFlow can’t reach the server. Try again in a moment.'
   };
@@ -233,6 +237,8 @@
   let resetToken = location.hash.startsWith('#reset=') ? location.hash.slice(7) : '';
   if (resetToken) history.replaceState(null, '', location.pathname + location.search);
   let authPending = false, signupRole = 'patient';
+  let missingBackend = false;
+  let notificationHistory = false, currentNotes = [], resetEmail = '';
   let appointments = [], clinics = [], visit = null, tab = 'upcoming', filterDate = '', search = '', month, today;
   const patient = () => user?.role === 'patient';
 
@@ -244,6 +250,7 @@
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {})
         })
       });
+      if (['config','session'].includes(path) && res.status === 404 && !res.headers.get('content-type')?.includes('application/json')) throw fail('backend_missing');
       const result = await res.json();
       if (!res.ok) throw fail(result.error || 'network');
       return result;
@@ -270,9 +277,9 @@
   function syncHeader() {
     const connection = $('#connectionNotice');
     connection.hidden = online;
-    $('[role=status]', connection).textContent = tr(navigator.onLine ? errors.network : 'You’re offline. Reconnect to sign in or manage appointments.');
+    $('[role=status]', connection).textContent = tr(navigator.onLine ? missingBackend ? 'backend_missing' : 'network' : 'You’re offline. Reconnect to sign in or manage appointments.');
     $('#retryConnection').textContent = tr('Try again');
-    $('#retryConnection').hidden = !navigator.onLine;
+    $('#retryConnection').hidden = !navigator.onLine || missingBackend;
     $('#headerActionText').textContent = tr(user ? 'Profile' : 'Sign in');
     $('#headerSignOut').textContent = tr('Sign out');
     $('#headerSignOut').hidden = !user;
@@ -343,6 +350,11 @@
   }
 
   function renderHome() {
+    $('#loginForm').hidden = false;
+    $('#passwordResetPanel').hidden = true;
+    resetEmail = '';
+    $('#resetRequestForm').reset();
+    $('#resetPasswordForm').reset();
     if (!user) {
       dash.classList.remove('active');
       dash.replaceChildren();
@@ -358,7 +370,7 @@
       <p>${t(isPatient ? 'Keep track of your care and upcoming visits.' : 'A quick view of your clinic workspace.')}</p>
       <div class="stat-row">${(isPatient ? [[0,'Upcoming visits'],['—','Care team'],['Active','Portal status']]
         : [['Today','Clinic schedule'],['Team','Staff workspace'],['Ready','Account status']]).map(([value,label]) =>
-          `<div class="stat"><strong>${t(value)}</strong><span>${t(label)}</span></div>`).join('')}</div></section>
+          `<div class="stat"><strong>${t(value)}</strong><span>${t(label)}</span></div>`).join('')}</div><div style="margin-top:12px">${button(isPatient ? 'Link to a clinic' : user.role === 'admin' ? 'Link patients/staff to your clinic' : 'Link a patient to your clinic', 'links')}</div></section>
       <section class="dash-card"><h2>${t(isPatient ? 'Next steps' : 'Your workspace')}</h2>
       <p>${t(isPatient ? 'Everything you need to stay connected.' : 'Tools and updates for your clinic.')}</p>
       ${isPatient ? appointmentCard('Book an appointment','Connect with your care team','GET STARTED','new-booking')
@@ -385,7 +397,7 @@
     const selected = appointments.filter(a => useStatus(a) && (!filterDate || filterDate === a.date));
     const staffControls = !patient() ? `<div class="cf-tabs">${button('Booked','upcoming','cf-tab')}${button('Canceled','past','cf-tab')}${button('All','all','cf-tab')}</div>` : '';
     show(heading(patient() ? 'Manage appointments' : 'Appointments', patient() ? 'Review and update your visits.' : 'Review the clinic schedule and appointment details.') + `
-      <div class="booking-layout"><section class="dash-card booking-calendar">${calendar(filterDate, true)}
+      <div class="booking-layout"><section class="dash-card booking-calendar">${calendar(visit?.date || filterDate, true)}
       <p>${t('Highlighted days have booked appointments.')}</p>${button('All dates', 'clear-date')}</section><section class="dash-card">
         <div class="row-actions">${patient() ? button('Book an appointment', 'new-booking', 'primary') : ''}
           ${patient() ? button('Upcoming', 'upcoming') + button('Past and canceled', 'past') : ''}</div>
@@ -399,9 +411,15 @@
           ${a.upcoming ? `<div class="manage-actions"><button type="button" class="logout" data-edit="${esc(a.id)}">${t('Reschedule')}</button>
             <button type="button" class="logout" data-cancel="${esc(a.id)}">${t('Cancel appointment')}</button></div>` : ''}</article>`
         ).join('') || `<p>${t('No appointments to show.')}</p>`}
+        ${visit?.id ? `<div class="manage-editor"><h3>${t('Reschedule appointment')}</h3>
+          <p class="booking-selected-date">${visit.date ? esc(dateLabel(visit.date)) : t('Select a date to see available times.')}</p>
+          <div id="slots" class="booking-slots" aria-live="polite"></div>
+          <div class="manage-editor-actions">${button('Save new time','commit-booking','primary')}${button('Keep current time','close-editor')}</div>
+          <p id="bookingStatus" class="status-text" role="status"></p></div>` : ''}
         <p id="appointmentStatus" class="status-text" role="status"></p>
       </section></div>`);
     message($('#appointmentStatus'), key, error);
+    if (visit?.id) renderSlots();
     for (const action of ['upcoming', 'past', 'all']) {
       const control = $("[data-action='" + action + "']", dash);
       control?.setAttribute('aria-pressed', String(tab === action));
@@ -431,8 +449,7 @@
 
   function renderBooking(key = '') {
     if (!visit) return;
-    const { id, clinicId, date, time, reason, step } = visit;
-    const title = id ? 'Reschedule' : 'Book an appointment';
+    const { clinicId, date, time, reason, step } = visit;
     if (step === 2) {
       show(heading('Visit details', 'Tell us what you would like help with.') + `<section class="dash-card">${steps(2)}<div class="booking-review"><div class="appointment"><div><strong>${esc(dateLabel(date))}</strong><small>${esc(timeLabel(time))}</small></div><span class="appt-date">${t('SELECTED TIMESLOT')}</span></div><form id="visitDetails">
         <div class="field"><label for="bookingReason">${t('Reason for visit')}</label><textarea id="bookingReason" name="reason" maxlength="1000" rows="3" required placeholder="${t('Tell us what you would like help with')}">${esc(reason)}</textarea></div>
@@ -446,18 +463,18 @@
         ${button('Previous Step', 'booking-back')}${button('Complete booking', 'commit-booking', 'primary')}</div>
         <p id="bookingStatus" class="status-text" role="status"></p></div></section>`);
     } else {
-      show(heading(title, 'Choose a day and time for your visit.') +
-        (!id && !clinics.length ? `<section class="dash-card"><p>${t('No clinics found.')}</p></section>` :
+      show(heading('Book an appointment', 'Choose a day and an available time for your visit.') +
+        (!clinics.length ? `<section class="dash-card"><p>${t('No clinics found.')}</p></section>` :
           `<div class="booking-layout"><section class="dash-card booking-calendar">
-          ${id ? `<p>${esc(visit.clinicName)}</p>` : `<div class="field"><label for="bookingClinic">${t('Choose a clinic')}</label>
-            <select id="bookingClinic">${clinics.map((clinic) => `<option value="${clinic.id}" ${clinic.id === clinicId ? 'selected' : ''}>${esc(clinic.name)}</option>`).join('')}</select></div>`}
+          <div class="field"><label for="bookingClinic">${t('Choose a clinic')}</label>
+            <select id="bookingClinic">${clinics.map((clinic) => `<option value="${clinic.id}" ${clinic.id === clinicId ? 'selected' : ''}>${esc(clinic.name)}</option>`).join('')}</select></div>
           ${calendar()}</section><section class="dash-card booking-availability"><h2>${t('Available times')}</h2>
           <p class="booking-selected-date">${date ? esc(dateLabel(date)) : t('Select a date to see available times.')}</p>
           <p class="notice">${t('Clinic time zone')}: ${esc(config?.timeZone)}</p>
           <div id="slots" class="booking-slots" aria-live="polite"></div>
           <div class="row-actions booking-confirm">
-            ${id ? button('Keep current time', 'appointments') : button('Manage appointments', 'appointments')}
-            ${button(id ? 'Save new time' : 'Confirm Timeslot', id ? 'commit-booking' : 'booking-next', 'primary')}</div>
+            ${button('Manage appointments', 'appointments')}
+            ${button('Confirm Timeslot', 'booking-next', 'primary')}</div>
           <p id="bookingStatus" class="status-text" role="status"></p></section></div>`));
       renderSlots();
     }
@@ -469,7 +486,7 @@
     if (!list || !visit) return;
     const { slots, time, date } = visit;
     list.innerHTML = !date ? '' : slots === null ? `<span>${t('Loading…')}</span>`
-      : slots.some((s) => s.available) ? slots.map((s) => `<button type="button" class="booking-slot ${s.time === time ? 'active' : ''}"
+      : slots.some((s) => s.available) ? slots.map((s) => `<button type="button" class="${visit.id ? 'manage-slot' : 'booking-slot'} ${s.time === time ? 'selected' : ''}"
         data-time="${s.time}" aria-pressed="${s.time === time}" ${s.available ? '' : 'disabled'}>${esc(timeLabel(s.time))}</button>`).join('')
       : `<span>${t('No times are available on this date.')}</span>`;
     const next = $('[data-action="booking-next"],[data-action="commit-booking"]', dash);
@@ -483,18 +500,18 @@
     if (visit.id) params.set('appointment', visit.id);
     try {
       const { slots } = await api('availability?' + params);
-      if (request !== slotRequest || active !== visit || view !== 'booking') return;
+      if (request !== slotRequest || active !== visit || !['booking','appointments'].includes(view)) return;
       visit.slots = slots;
       renderSlots();
     } catch (error) {
-      if (request !== slotRequest || active !== visit || view !== 'booking') return;
+      if (request !== slotRequest || active !== visit || !['booking','appointments'].includes(view)) return;
       if (handleExpired(error)) return;
       $('#slots').replaceChildren();
       message($('#bookingStatus'), error.code);
     }
   }
 
-  async function startBooking(appointment, clinicId) {
+  async function startBooking(clinicId) {
     const attempt = ++version;
     view = 'booking';
     syncHeader();
@@ -503,17 +520,11 @@
       const { today: currentDate } = await api('config');
       if (attempt !== version) return;
       today = currentDate;
-      if (!appointment) {
-        const result = await api('clinics');
-        if (attempt !== version) return;
-        clinics = result.clinics;
-      }
-      const date = appointment?.date || '';
-      month = new Date((date || today).slice(0, 7) + '-01T00:00:00Z');
-      visit = {
-        id: appointment?.id, clinicId: appointment?.clinicId || clinicId || clinics[0]?.id,
-        clinicName: appointment?.clinicName, date, time: '', reason: '', slots: null, step: 1
-      };
+      const result = await api('clinics');
+      if (attempt !== version) return;
+      clinics = result.clinics;
+      month = new Date(today.slice(0, 7) + '-01T00:00:00Z');
+      visit = { clinicId: clinicId || clinics[0]?.id, date: '', time: '', reason: '', slots: null, step: 1 };
       renderBooking();
       focusHeading();
       void loadSlots();
@@ -550,6 +561,35 @@
       <small>${esc(note.clinicName)} · ${esc(detail)}</small></div></div>`;
   }
 
+  function updateNotificationBadge(notes, markViewed = false) {
+    const alert = $('#notificationAlert');
+    if (!user) { alert.hidden = true; return; }
+    const key = 'clinicflow.seen.' + user.id;
+    const ids = notes.map(note => note.id);
+    let seen = [];
+    try {
+      seen = JSON.parse(localStorage.getItem(key)) || [];
+      if (!Array.isArray(seen)) seen = [];
+      if (markViewed) localStorage.setItem(key, JSON.stringify(ids));
+    } catch {}
+    alert.hidden = markViewed || !ids.some(id => !seen.includes(id));
+  }
+
+  function renderNotifications() {
+    const shown = notificationHistory ? currentNotes : currentNotes.slice(0, 7);
+    const resources = !patient() ? `<aside class="dash-card"><h2>${t('Clinic resources')}</h2>
+      <p>${t('Quick reminders and tools for your staff workspace.')}</p>
+      ${appointmentCard('Schedule',"Review today's clinic schedule and manage appointments.",'OPEN','appointments')}
+      ${appointmentCard('Patients and profiles','View linked patients or manage clinic connections.','MANAGE','links')}
+      ${appointmentCard('Team updates','Send a clinic announcement to staff members.','SEND','compose')}
+      ${appointmentCard('Account settings','Update your profile and account details.','EDIT','profile')}</aside>` : '';
+    show(heading('Notifications') + `<div class="${resources ? 'dash-grid' : ''}"><section class="dash-card">
+      <h2>${t(notificationHistory ? 'Full notification history' : 'Recent updates')}</h2>
+      ${shown.map(notificationRow).join('') || `<p>${t('No appointment updates yet.')}</p>`}
+      ${currentNotes.length ? button(notificationHistory ? 'Show recent notifications' : 'View full history','notification-history') : ''}
+      </section>${resources}</div>`);
+  }
+
   function renderAnalytics() {
     const stats = [
       ['Booked', a => a.status === 'booked'], ['Canceled', a => a.status === 'canceled'],
@@ -569,27 +609,45 @@
       ).join('') || `<p>${t('No upcoming appointments to remind about.')}</p>`}<p class="status-text" role="status"></p></section>`);
   }
 
-  function renderLinks(links, clinic) {
+  function renderLinks(links, clinic, staff) {
     const isPatient = patient();
     show(heading('Linked profiles', isPatient ? 'Connect with clinic staff or administration using an invitation code.' : 'Manage connections between patients and clinic staff.') +
       `<div class="dash-grid"><section class="dash-card"><h2>${t(isPatient ? 'Linked profiles' : 'Linked patients')}</h2>
-        ${clinic ? `<p>${esc(clinic.name)}</p>` : ''}
+        ${clinic ? `<h3>${t('Linked clinic')}</h3><p>${esc(clinic.name)}</p>` : ''}
+        ${user.role === 'admin' ? `<h3>${t('Clinic staff')}</h3>${staff.map(member => `<p><strong>${esc(member.name)}</strong> · ${esc(member.email)}</p>`).join('') || `<p>${t('No clinic staff are linked yet.')}</p>`}<h3>${t('Clinic patients')}</h3>` : ''}
         ${links.map(item => `<article class="appointment"><div><strong>${esc(item.name)}</strong>${item.email ? `<small>${esc(item.email)}</small>` : ''}</div>
           <button type="button" class="logout" data-unlink="${item.id}">${t('Unlink')}</button></article>`).join('') || `<p>${t('No profiles are linked yet.')}</p>`}</section>
       <section class="dash-card"><form id="linksForm">
         ${isPatient ? input('code','Invitation code from your clinic',{ auto: 'one-time-code', rules: 'required inputmode="numeric" pattern="[0-9]{6}" maxlength="6"' })
           : input('email','Patient email address',{ type: 'email', auto: 'email' })}
         <button class="primary">${t(isPatient ? 'Review and link clinic' : 'Generate or reset patient code')}</button>
-        <p class="status-text" role="status"></p></form></section></div>`);
+        <p class="status-text" role="status"></p></form>
+        ${user.role === 'admin' ? `<form id="staffInviteForm">
+          ${input('staffEmail','Staff email address',{ type: 'email', auto: 'email' })}
+          <button class="primary">${t('Generate staff invitation code')}</button><p class="status-text" role="status"></p></form>
+          <form id="clinicNameForm"><h3>${t('Clinic name')}</h3>
+          ${input('name',"Your clinic's name",{ value: clinic?.name, rules: 'required maxlength="80"' })}
+          <button class="primary">${t('Save clinic name')}</button><p class="status-text" role="status"></p></form>` : ''}
+        </section></div>`);
   }
 
-  function openComposer(group = 'staff') {
+  async function openComposer(group = 'staff') {
+    const attempt = version;
+    let staff = [];
+    try {
+      if (group === 'staff') ({ staff } = await api('links'));
+    } catch (error) {
+      if (!handleExpired(error)) toast('network');
+      return;
+    }
+    if (attempt !== version || $('dialog.notification-dialog')) return;
+    staff = staff.filter(member => member.email !== user.email);
     const dialog = document.createElement('dialog');
     dialog.className = 'notification-dialog';
     dialog.innerHTML = `<h2>${t(group === 'staff' ? 'Send a notification' : 'Message everyone')}</h2>
-      <form id="composeForm"><div class="field"><label for="composeGroup">${t('Send to')}</label><select id="composeGroup" name="group">
-      ${[['patient','All patients'],['staff','All clinic staff'],['all','Everyone']].map(([value, label]) =>
-        `<option value="${value}" ${value === group ? 'selected' : ''}>${t(label)}</option>`).join('')}</select></div>
+      <form id="composeForm"><div class="field"><label for="composeGroup">${t('Send to')}</label><select id="composeGroup" name="recipient">
+      ${(group === 'staff' ? [['staff','All clinic staff'], ...staff.map(member => ['staff:' + member.email, member.name + ' · ' + member.email])] : [['patient','All patients'],['staff','All clinic staff'],['all','Everyone']]).map(([value, label]) =>
+        `<option value="${esc(value)}" ${value === group ? 'selected' : ''}>${t(label)}</option>`).join('')}</select></div>
       <div class="field"><label for="composeMessage">${t('Message')}</label><textarea id="composeMessage" name="message" required maxlength="2000"></textarea></div>
       <p class="status-text" role="status"></p><div class="dialog-actions">
       <button type="button" class="logout" data-action="close-composer">${t('Cancel')}</button><button class="primary">${t('Send')}</button></div></form>`;
@@ -668,10 +726,18 @@
     if (resetToken) show(heading('Reset password') + `<section class="dash-card booking-review"><form id="resetConfirm">
       ${passwordInput('newPassword', 'New password')}${passwordInput('confirmPassword', 'Confirm new password')}
       <button class="primary">${t('Reset password')}</button><p class="status-text" role="status"></p></form></section>`);
-    else show(heading('Forgot password?') + `<section class="dash-card booking-review">${config?.passwordReset
-      ? `<form id="resetRequest">${input('email', 'Email address', { type: 'email', value: $('#loginEmail').value, auto: 'email' })}
-        <button class="primary">${t('Send reset link')}</button><p class="status-text" role="status"></p></form>`
-      : `<p>${t('Online password reset is unavailable. Contact your clinic for help.')}</p>`}</section>`);
+    else {
+      dash.classList.remove('active');
+      dash.replaceChildren();
+      auth.classList.remove('hidden');
+      $('#loginForm').hidden = true;
+      $('#passwordResetPanel').hidden = false;
+      $('#resetRequestForm').hidden = !config?.passwordReset || Boolean(resetEmail);
+      $('#resetPasswordForm').hidden = !config?.passwordReset || !resetEmail;
+      $('#resetUnavailable').hidden = Boolean(config?.passwordReset);
+      if (!$('#resetRequestEmail').value) $('#resetRequestEmail').value = $('#loginEmail').value;
+      $('#resetEmail').value = resetEmail;
+    }
   }
 
   function showError(code, retry) {
@@ -691,6 +757,9 @@
   function setUser(account) {
     user = account;
     appointments = [];
+    currentNotes = [];
+    $('#notificationAlert').hidden = true;
+    notificationHistory = false;
     visit = null;
     tab = 'upcoming';
     filterDate = '';
@@ -710,6 +779,7 @@
           appointments = result;
           const stat = $('.stat strong', dash);
           if (stat && patient()) stat.textContent = appointments.filter((a) => a.upcoming).length;
+          updateNotificationBadge(notifications);
           $('#dashboardNotifications').innerHTML = notifications.slice(0, 2).map(note => notificationRow(note)).join('');
           if (user.role === 'admin') renderAnalytics();
         }
@@ -740,20 +810,22 @@
         if (next === 'reminders') renderReminders();
         else {
           today = config.today;
+          if (!patient() && !filterDate) filterDate = today;
           month = new Date((filterDate || today).slice(0, 7) + '-01T00:00:00Z');
           renderAppointments();
         }
       } else if (next === 'links') {
         show(heading('Loading…'));
-        const { links, clinic } = await api('links');
+        const { links, clinic, staff } = await api('links');
         if (version !== attempt) return;
-        renderLinks(links, clinic);
+        renderLinks(links, clinic, staff);
       } else if (next === 'notifications') {
         show(heading('Loading…'));
         const { notifications } = await api('notifications');
         if (version !== attempt) return;
-        show(heading('Notifications') + `<section class="dash-card">${notifications.map(notificationRow).join('') ||
-          `<p>${t('No appointment updates yet.')}</p>`}</section>`);
+        currentNotes = notifications;
+        updateNotificationBadge(notifications, true);
+        renderNotifications();
       }
       if (focus && attempt === version) {
         window.scrollTo(0, 0);
@@ -771,11 +843,13 @@
       if (attempt !== version) return;
       config = configuration;
       online = true;
+      missingBackend = false;
       setUser(session.user);
       void navigate(resetToken ? 'reset' : 'home', false);
-    } catch {
+    } catch (error) {
       if (attempt !== version) return;
       online = false;
+      missingBackend = error.code === 'backend_missing';
       setUser(null);
       void navigate(resetToken ? 'reset' : 'home', false);
     }
@@ -803,7 +877,7 @@
         else await api('appointments', { method: 'POST', data: { clinicId: active.clinicId, date: active.date, time: active.time, reason: active.reason } });
         if (active !== visit) return;
         tab = 'upcoming';
-        filterDate = '';
+        filterDate = active.id ? active.date : '';
         await navigate('appointments');
         toast(active.id ? 'Appointment rescheduled.' : 'Appointment confirmed.');
       } catch (error) {
@@ -811,7 +885,8 @@
           visit.time = '';
           visit.step = 1;
           visit.slots = null;
-          renderBooking(error.code);
+          if (active.id) { renderAppointments(); message($('#bookingStatus'), error.code); }
+          else renderBooking(error.code);
           focusHeading();
           void loadSlots();
           return;
@@ -867,7 +942,9 @@
     }
     $('#signupForm button[type=submit]').textContent = tr(signupRole === 'patient' ? 'Create patient account' :
       signupRole === 'staff' ? 'Create staff account' : 'Create administration account');
-    message($('#signupMessage'), signupRole === 'patient' ? '' : 'Contact your clinic for staff or administrator access.');
+    $('#staffCodeField').hidden = signupRole !== 'staff';
+    $('#staffCode').required = signupRole === 'staff';
+    message($('#signupMessage'), signupRole === 'admin' ? 'Contact your clinic for administrator access.' : '');
   });
 
   document.addEventListener('click', (event) => {
@@ -882,10 +959,16 @@
     }
     if (btn.dataset.view === 'appointments' && patient()) void startBooking();
     else if (btn.dataset.view) void navigate(btn.dataset.view);
-    if (btn.dataset.clinic && patient()) void startBooking(null, Number(btn.dataset.clinic));
+    if (btn.dataset.clinic && patient()) void startBooking(Number(btn.dataset.clinic));
     if (btn.dataset.edit) {
       const appointment = appointments.find((a) => a.id === btn.dataset.edit && a.upcoming);
-      if (appointment) void startBooking(appointment);
+      if (appointment) {
+        visit = { id: appointment.id, clinicId: appointment.clinicId, date: appointment.date, time: '', slots: null };
+        month = new Date(appointment.date.slice(0, 7) + '-01T00:00:00Z');
+        renderAppointments();
+        $('.manage-editor h3')?.scrollIntoView({ block: 'nearest' });
+        void loadSlots();
+      }
     }
     if (btn.dataset.cancel && confirm(tr('Cancel this appointment?'))) {
       void withButton(btn, async () => {
@@ -899,6 +982,11 @@
     }
     const { action, day, time } = btn.dataset;
     if (['home', 'profile', 'search', 'notifications', 'appointments', 'links', 'reminders'].includes(action)) void navigate(action);
+    if (action === 'notification-history') {
+      notificationHistory = !notificationHistory;
+      renderNotifications();
+      $('[data-action=notification-history]', dash)?.focus();
+    }
     if (action === 'new-booking' && patient()) void startBooking();
     if (action === 'locate') {
       const target = $('#locationStatus');
@@ -914,7 +1002,7 @@
       }
     }
     if (action === 'close-composer') btn.closest('dialog').close();
-    if (['compose','mass-compose'].includes(action) && user && !patient()) openComposer(action === 'compose' ? 'staff' : 'all');
+    if (['compose','mass-compose'].includes(action) && user && !patient()) void openComposer(action === 'compose' ? 'staff' : 'all');
     if (btn.dataset.result) {
       const a = appointments.find(item => item.id === btn.dataset.result);
       if (a) {
@@ -939,15 +1027,34 @@
     });
     if (view === 'appointments' && (btn.dataset.month || day)) {
       if (btn.dataset.month) month = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + Number(btn.dataset.month), 1));
-      if (day) filterDate = day;
+      if (day && visit?.id) {
+        visit.date = day;
+        visit.time = '';
+        visit.slots = null;
+        void loadSlots();
+      } else if (day) filterDate = day;
       renderAppointments();
       $(day ? '[data-day="' + day + '"]' : '[data-month="' + btn.dataset.month + '"]')?.focus();
     }
     if (action === 'upcoming' || action === 'past' || action === 'all' || action === 'clear-date') {
       if (action === 'clear-date') filterDate = '';
-      else tab = action;
+      else { tab = action; visit = null; }
       renderAppointments();
       focusHeading();
+    }
+    if (view === 'appointments' && visit?.id) {
+      if (action === 'close-editor') {
+        const id = visit.id;
+        visit = null;
+        renderAppointments();
+        $('[data-edit="' + id + '"]')?.focus();
+      } else if (action === 'commit-booking') void commitBooking(btn);
+      else if (time) {
+        visit.time = time;
+        renderSlots();
+        $('[data-time="' + time + '"]')?.focus();
+      }
+      return;
     }
     if (!visit || view !== 'booking') return;
     if (btn.dataset.month) {
@@ -1024,14 +1131,14 @@
       const login = form.id === 'loginForm';
       const target = $(login ? '#loginMessage' : '#signupMessage');
       if (authPending || !online) return;
-      if (!login && signupRole !== 'patient') { message(target, 'Contact your clinic for staff or administrator access.'); return; }
+      if (!login && signupRole === 'admin') { message(target, 'Contact your clinic for administrator access.'); return; }
       void withButton(btn, async () => {
         authPending = true;
         syncHeader();
         message(target, '');
         const result = await api(login ? 'login' : 'signup', { method: 'POST', data: login
           ? { email: $('#loginEmail').value, password: $('#loginPassword').value, role: loginRole, remember: $('#rememberMe').checked }
-          : { name: $('#signupName').value, email: $('#signupEmail').value, password: $('#signupPassword').value } });
+          : { name: $('#signupName').value, email: $('#signupEmail').value, password: $('#signupPassword').value, role: signupRole, code: $('#staffCode').value } });
         form.reset();
         $('#loginPassword').value = '';
         $('#signupPassword').value = '';
@@ -1040,11 +1147,43 @@
         await navigate('home');
       }, target).finally(() => { authPending = false; syncHeader(); });
     }
+    if (['staffInviteForm', 'clinicNameForm', 'resetRequestForm', 'resetPasswordForm'].includes(form.id)) {
+      const status = form.id === 'resetRequestForm' ? $('#resetRequestMessage') :
+        form.id === 'resetPasswordForm' ? $('#resetPasswordMessage') : $('.status-text', form);
+      void withButton(btn, async () => {
+        if (form.id === 'staffInviteForm') {
+          const { code } = await api('links/staff-invite', { method: 'POST', data: { email: fields.staffEmail } });
+          message(status, tr('Invitation code') + ': ' + code, false);
+        } else if (form.id === 'clinicNameForm') {
+          await api('clinic', { method: 'PATCH', data: fields });
+          await navigate('links', false);
+          toast('Clinic name saved.');
+        } else if (form.id === 'resetRequestForm') {
+          await api('reset/request', { method: 'POST', data: { email: fields.email, mode: 'code' } });
+          resetEmail = fields.email;
+          renderReset();
+          message(status, 'If an account exists, a reset code was sent.', false);
+          $('#resetCode').focus();
+        } else {
+          if (fields.password !== fields.confirmation) throw fail('passwords_differ');
+          await api('reset/confirm', { method: 'POST', data: fields });
+          form.reset();
+          message($('#resetRequestMessage'), '');
+          message(status, '');
+          await navigate('home');
+          message($('#loginMessage'), 'Password reset. Please sign in.', false);
+        }
+      }, status);
+    }
     if (form.id === 'linksForm' || form.id === 'composeForm') {
       const target = $('.status-text', form);
       void withButton(btn, async () => {
         if (form.id === 'composeForm') {
-          const { count } = await api('messages', { method: 'POST', data: fields });
+          const individual = fields.recipient.startsWith('staff:');
+          const { count } = await api('messages', { method: 'POST', data: {
+            group: individual ? 'individual' : fields.recipient, staffEmail: individual ? fields.recipient.slice(6) : undefined,
+            message: fields.message
+          } });
           if (!count) { message(target, 'No accounts found for that group.'); return; }
           form.closest('dialog').close();
           toast('Notification sent.');

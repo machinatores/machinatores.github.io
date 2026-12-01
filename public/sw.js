@@ -1,5 +1,6 @@
-const cacheName = 'clinicflow-shell-v4';
-const shell = ['/', '/app.js', '/pwa.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable.png'];
+const cacheName = 'clinicflow-shell-v6';
+const shell = ['/', '/public/app.js', '/public/pwa.js', '/public/manifest.webmanifest',
+  '/public/icons/icon-192.png', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll(shell.map((url) => new Request(url, { cache: 'reload' })))));
